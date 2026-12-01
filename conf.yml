@@ -6,7 +6,7 @@ plugin:
     - hasEvents
     - hasInstallScript
     - hasRemovalScript
-  version: 2.1.0
+  version: 2.1.1
   target: v2
   author:
     - NaysKutzu
