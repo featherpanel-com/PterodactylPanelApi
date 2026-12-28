@@ -84,6 +84,7 @@ return function (RouteCollection $routes): void {
             '_controller' => function (Request $request) {
                 $request->attributes->set('pterodactyl_api_key_type', 'client');
                 $request->attributes->set('pterodactyl_api_key_scope', 'self');
+                $request->attributes->set('pterodactyl_api_response_format', 'fractal');
 
                 return (new ApiKeysController())->index($request);
             },
@@ -105,6 +106,7 @@ return function (RouteCollection $routes): void {
             '_controller' => function (Request $request) {
                 $request->attributes->set('pterodactyl_api_key_type', 'client');
                 $request->attributes->set('pterodactyl_api_key_scope', 'self');
+                $request->attributes->set('pterodactyl_api_response_format', 'fractal');
 
                 return (new ApiKeysController())->create($request);
             },
@@ -131,6 +133,7 @@ return function (RouteCollection $routes): void {
 
                 $request->attributes->set('pterodactyl_api_key_type', 'client');
                 $request->attributes->set('pterodactyl_api_key_scope', 'self');
+                $request->attributes->set('pterodactyl_api_response_format', 'fractal');
 
                 return (new ApiKeysController())->delete($request, is_numeric($id) ? (int) $id : (string) $id);
             },

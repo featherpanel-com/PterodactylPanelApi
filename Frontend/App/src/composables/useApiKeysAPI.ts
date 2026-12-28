@@ -10,7 +10,10 @@ interface ApiResponse<T = unknown> {
 export interface ApiKey {
   id: number;
   name: string;
-  key: string;
+  /** Full key. Client keys only include it in the create response. */
+  key?: string;
+  /** Masked key, returned for client keys. */
+  key_preview?: string;
   type?: string;
   last_used?: string | null;
   created_by?: number;
@@ -41,14 +44,18 @@ async function parseJson<T>(response: Response): Promise<ApiResponse<T>> {
   return response.json() as Promise<ApiResponse<T>>;
 }
 
-export function generateApiKey(): string {
+export function generateApiKey(mode: ApiKeyMode = "admin"): string {
   const alphabet =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  // Bytes past the last full multiple of the alphabet are skipped to avoid bias.
+  const maxByte = 256 - (256 % alphabet.length);
   let body = "";
-  for (let i = 0; i < 43; i++) {
-    body += alphabet[Math.floor(Math.random() * alphabet.length)];
+  while (body.length < 43) {
+    for (const byte of crypto.getRandomValues(new Uint8Array(64))) {
+      if (byte < maxByte && body.length < 43) body += alphabet[byte % alphabet.length];
+    }
   }
-  return `ptla_${body}`;
+  return `${mode === "client" ? "ptlc" : "ptla"}_${body}`;
 }
 
 export function maskApiKey(value: string): string {
@@ -85,7 +92,7 @@ export function useApiKeysAPI(mode: ApiKeyMode = "admin") {
     throw new Error(data.message ?? data.error_message ?? "Failed to load API keys");
   }
 
-  async function createApiKey(payload: { name: string; key: string }): Promise<ApiKey> {
+  async function createApiKey(payload: { name: string; key?: string }): Promise<ApiKey> {
     const response = await fetch(basePath, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -99,7 +106,7 @@ export function useApiKeysAPI(mode: ApiKeyMode = "admin") {
 
   async function updateApiKey(
     id: number,
-    payload: { name: string; key: string }
+    payload: { name: string; key?: string }
   ): Promise<ApiKey> {
     const response = await fetch(`${basePath}/${id}`, {
       method: "PATCH",

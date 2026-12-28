@@ -111,6 +111,23 @@ class PterodactylApiChat
     }
 
     /**
+     * Get a client API key by its public identifier (the start of the key).
+     *
+     * @param string $identifier the public identifier
+     * @param int $createdBy the owner of the key
+     *
+     * @return array|null the API key
+     */
+    public static function getByIdentifier(string $identifier, int $createdBy): ?array
+    {
+        $pdo = Database::getPdoConnection();
+        $stmt = $pdo->prepare('SELECT * FROM ' . self::$table . ' WHERE LEFT(`key`, CHAR_LENGTH(:identifier)) = :prefix AND `type` = \'client\' AND `created_by` = :created_by AND `deleted` = \'false\' LIMIT 1');
+        $stmt->execute(['identifier' => $identifier, 'prefix' => $identifier, 'created_by' => $createdBy]);
+
+        return $stmt->fetch(\PDO::FETCH_ASSOC) ?: null;
+    }
+
+    /**
      * Get the count of API keys.
      *
      * @param string|null $search the search query
