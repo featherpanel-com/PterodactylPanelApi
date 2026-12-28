@@ -26,6 +26,11 @@ use App\Addons\pterodactylpanelapi\utils\PterodactylResponse;
 
 class ApiKeysController
 {
+    /**
+     * Length of the public part of a key ("ptlc_" plus 12 characters). The rest is secret.
+     */
+    private const IDENTIFIER_LENGTH = 17;
+
     public function index(Request $request): Response
     {
         try {
@@ -42,7 +47,7 @@ class ApiKeysController
         $keys = PterodactylApiChat::getAll($search, $limit, $offset, $context['type'], $context['owner_id']);
         $total = PterodactylApiChat::getCount($search, $context['type'], $context['owner_id']);
 
-        if ($this->wantsClientFractal($context)) {
+        if ($this->wantsFractal($request)) {
             $data = [];
             foreach ($keys as $key) {
                 $data[] = $this->fractalApiKey($key);
@@ -59,7 +64,7 @@ class ApiKeysController
         $to = $total === 0 ? 0 : min($from + $limit - 1, $total);
 
         return ApiResponse::success([
-            'keys' => $keys,
+            'keys' => array_map(fn (array $key): array => $this->panelKey($key, $context), $keys),
             'pagination' => [
                 'current_page' => $page,
                 'per_page' => $limit,
@@ -95,7 +100,7 @@ class ApiKeysController
             return $response;
         }
 
-        return ApiResponse::success(['key' => $key], 'API key fetched successfully', 200);
+        return ApiResponse::success(['key' => $this->panelKey($key, $context)], 'API key fetched successfully', 200);
     }
 
     public function create(Request $request): Response
@@ -132,14 +137,12 @@ class ApiKeysController
         }
 
         // Pterodactyl Client API: { description, allowed_ips } — generate the secret.
-        if ($this->wantsClientFractal($context)) {
+        if ($this->wantsFractal($request)) {
             $description = $data['description'] ?? $data['name'] ?? 'API Key';
             if (!is_string($description) || trim($description) === '') {
                 return PterodactylResponse::error('ValidationException', 422, 'A description is required.');
             }
-            $secret = bin2hex(random_bytes(16));
-            $identifier = 'ptlc_' . substr(bin2hex(random_bytes(8)), 0, 12);
-            $fullKey = $identifier . $secret;
+            $fullKey = $this->generateClientKey();
             $id = PterodactylApiChat::create([
                 'name' => trim($description),
                 'key' => $fullKey,
@@ -154,11 +157,16 @@ class ApiKeysController
 
             return ApiResponse::sendManualResponse([
                 'object' => 'api_key',
-                'attributes' => $this->fractalApiKeyAttributes($key, $identifier, []),
+                'attributes' => $this->fractalApiKeyAttributes($key, []),
                 'meta' => [
-                    'secret_token' => $secret,
+                    'secret_token' => substr($fullKey, self::IDENTIFIER_LENGTH),
                 ],
             ], 200);
+        }
+
+        // Client keys are generated here unless the caller supplies its own value.
+        if ($context['type'] === 'client' && !isset($data['key'])) {
+            $data['key'] = $this->generateClientKey();
         }
 
         $required = ['name', 'key'];
@@ -254,7 +262,7 @@ class ApiKeysController
         }
         $key = PterodactylApiChat::getById($id);
 
-        return ApiResponse::success(['key' => $key], 'API key updated successfully', 200);
+        return ApiResponse::success(['key' => $this->panelKey($key, $context)], 'API key updated successfully', 200);
     }
 
     public function delete(Request $request, int|string $id): Response
@@ -265,7 +273,7 @@ class ApiKeysController
             return ApiResponse::error('Authentication required', 'AUTH_REQUIRED', 401);
         }
 
-        $existing = $this->findKey($id);
+        $existing = $this->findKey($id, $context['owner_id']);
         $response = $this->ensureAccessible($existing, $context);
         if ($response !== null) {
             return $response;
@@ -275,19 +283,46 @@ class ApiKeysController
             return ApiResponse::error('Failed to delete API key', 'API_KEY_DELETE_FAILED', 400);
         }
 
-        if ($this->wantsClientFractal($context)) {
+        if ($this->wantsFractal($request)) {
             return new Response('', 204);
         }
 
         return ApiResponse::success([], 'API key deleted successfully', 200);
     }
 
-    private function wantsClientFractal(array $context): bool
+    /**
+     * Only the public Pterodactyl routes answer in Fractal format. The panel's own
+     * key manager uses the same client scope but expects the FeatherPanel envelope.
+     */
+    private function wantsFractal(Request $request): bool
     {
-        return ($context['type'] ?? null) === 'client' || ($context['scope'] ?? null) === 'self';
+        return $request->attributes->get('pterodactyl_api_response_format') === 'fractal';
     }
 
-    private function findKey(int|string $idOrIdentifier): ?array
+    private function generateClientKey(): string
+    {
+        return 'ptlc_' . bin2hex(random_bytes(6)) . bin2hex(random_bytes(16));
+    }
+
+    /**
+     * Client keys are shown in full only when created, so replace the value with a preview.
+     */
+    private function panelKey(array $key, array $context): array
+    {
+        if ($context['type'] !== 'client') {
+            return $key;
+        }
+
+        $full = (string) ($key['key'] ?? '');
+        unset($key['key']);
+        $key['key_preview'] = strlen($full) > 16
+            ? substr($full, 0, 9) . '••••' . substr($full, -4)
+            : '••••';
+
+        return $key;
+    }
+
+    private function findKey(int|string $idOrIdentifier, ?int $ownerId): ?array
     {
         if (is_numeric($idOrIdentifier)) {
             return PterodactylApiChat::getById((int) $idOrIdentifier);
@@ -300,15 +335,11 @@ class ApiKeysController
         }
 
         // Client delete uses the public identifier prefix (ptlc_xxxx...).
-        $keys = PterodactylApiChat::getAll(null, 100, 0, 'client', null);
-        foreach ($keys as $key) {
-            $full = (string) ($key['key'] ?? '');
-            if ($full === $identifier || str_starts_with($full, $identifier)) {
-                return $key;
-            }
+        if ($ownerId === null || strlen($identifier) !== self::IDENTIFIER_LENGTH) {
+            return null;
         }
 
-        return null;
+        return PterodactylApiChat::getByIdentifier($identifier, $ownerId);
     }
 
     private function fractalApiKey(array $key): array
@@ -319,19 +350,10 @@ class ApiKeysController
         ];
     }
 
-    private function fractalApiKeyAttributes(array $key, ?string $identifier = null, mixed $allowedIps = null): array
+    private function fractalApiKeyAttributes(array $key, mixed $allowedIps = null): array
     {
-        $full = (string) ($key['key'] ?? '');
-        if ($identifier === null) {
-            if (preg_match('/^(ptl[ac]_[A-Za-z0-9]+)/', $full, $m)) {
-                $identifier = $m[1];
-            } else {
-                $identifier = substr($full, 0, 16);
-            }
-        }
-
         return [
-            'identifier' => $identifier,
+            'identifier' => substr((string) ($key['key'] ?? ''), 0, self::IDENTIFIER_LENGTH),
             'description' => (string) ($key['name'] ?? ''),
             'allowed_ips' => $allowedIps,
             'last_used_at' => DateTimePtero::format($key['last_used'] ?? null),

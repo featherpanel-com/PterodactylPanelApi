@@ -38,7 +38,7 @@ const props = withDefaults(
   { mode: "admin" }
 );
 
-type PageView = "list" | "create" | "edit" | "saving";
+type PageView = "list" | "create" | "created" | "edit" | "saving";
 
 const toast = useToast();
 const api = useApiKeysAPI(props.mode);
@@ -58,6 +58,7 @@ const limit = ref(10);
 const formName = ref("");
 const formKey = ref("");
 const editingKey = ref<ApiKey | null>(null);
+const createdKey = ref("");
 
 const scopeBadge = computed(() => {
   const label = isAdmin.value ? "Admin" : "Client";
@@ -95,6 +96,7 @@ function resetForm() {
 function goBackToList() {
   pageView.value = "list";
   editingKey.value = null;
+  createdKey.value = "";
   resetForm();
 }
 
@@ -126,7 +128,7 @@ function handleSearch() {
 
 function openCreatePage() {
   resetForm();
-  formKey.value = generateApiKey();
+  if (isAdmin.value) formKey.value = generateApiKey();
   editingKey.value = null;
   pageView.value = "create";
 }
@@ -134,23 +136,29 @@ function openCreatePage() {
 function openEditPage(key: ApiKey) {
   editingKey.value = key;
   formName.value = key.name;
-  formKey.value = key.key;
+  formKey.value = key.key ?? "";
   pageView.value = "edit";
 }
 
 async function handleCreate() {
   const name = formName.value.trim();
   const key = formKey.value.trim();
-  if (!name || !key) {
-    toast.warning("Name and key are required");
+  if (!name || (isAdmin.value && !key)) {
+    toast.warning(isAdmin.value ? "Name and key are required" : "Name is required");
     return;
   }
 
   pageView.value = "saving";
   try {
-    await api.createApiKey({ name, key });
+    const created = await api.createApiKey(isAdmin.value ? { name, key } : { name });
     toast.success("API key created");
-    goBackToList();
+    if (isAdmin.value) {
+      goBackToList();
+    } else {
+      resetForm();
+      createdKey.value = created.key ?? "";
+      pageView.value = "created";
+    }
     await loadKeys();
   } catch (err) {
     toast.error(err instanceof Error ? err.message : "Failed to create API key");
@@ -162,14 +170,14 @@ async function handleUpdate() {
   if (!editingKey.value) return;
   const name = formName.value.trim();
   const key = formKey.value.trim();
-  if (!name || !key) {
-    toast.warning("Name and key are required");
+  if (!name || (isAdmin.value && !key)) {
+    toast.warning(isAdmin.value ? "Name and key are required" : "Name is required");
     return;
   }
 
   pageView.value = "saving";
   try {
-    await api.updateApiKey(editingKey.value.id, { name, key });
+    await api.updateApiKey(editingKey.value.id, key ? { name, key } : { name });
     toast.success("API key updated");
     goBackToList();
     await loadKeys();
@@ -255,7 +263,11 @@ onMounted(loadKeys);
             <CardHeader>
               <CardTitle class="text-base">Key details</CardTitle>
               <CardDescription>
-                Choose a descriptive name and a secure key value
+                {{
+                  isAdmin
+                    ? "Choose a descriptive name and a secure key value"
+                    : "Choose a descriptive name. The key is shown once after you create it."
+                }}
               </CardDescription>
             </CardHeader>
             <CardContent class="space-y-4">
@@ -263,7 +275,7 @@ onMounted(loadKeys);
                 <Label for="create-name">Name</Label>
                 <Input id="create-name" v-model="formName" placeholder="My integration" />
               </div>
-              <div class="space-y-2">
+              <div v-if="isAdmin" class="space-y-2">
                 <Label for="create-key">API key</Label>
                 <div class="flex gap-2">
                   <Input
@@ -293,6 +305,37 @@ onMounted(loadKeys);
         </div>
       </template>
 
+      <template v-else-if="pageView === 'created'">
+        <div class="mb-6">
+          <h2 class="text-xl font-semibold">API key created</h2>
+          <p class="text-sm text-muted-foreground mt-1">
+            Copy the key now. It will not be shown again.
+          </p>
+        </div>
+
+        <div class="space-y-4 max-w-2xl">
+          <Card>
+            <CardContent class="space-y-2">
+              <Label for="created-key">API key</Label>
+              <div class="flex gap-2">
+                <Input
+                  id="created-key"
+                  :model-value="createdKey"
+                  readonly
+                  class="font-mono text-xs"
+                />
+                <Button type="button" variant="outline" @click="copyKey(createdKey)">
+                  <Copy class="h-4 w-4 mr-2" />
+                  Copy
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Button @click="goBackToList">Back to API keys</Button>
+        </div>
+      </template>
+
       <template v-else-if="pageView === 'edit' && editingKey">
         <div class="mb-6">
           <Button variant="ghost" size="sm" class="mb-4 -ml-2" @click="goBackToList">
@@ -319,13 +362,25 @@ onMounted(loadKeys);
               <div class="space-y-2">
                 <Label for="edit-key">API key</Label>
                 <div class="flex gap-2">
-                  <Input id="edit-key" v-model="formKey" class="font-mono text-xs" />
-                  <Button type="button" variant="outline" @click="formKey = generateApiKey()">
+                  <Input
+                    id="edit-key"
+                    v-model="formKey"
+                    class="font-mono text-xs"
+                    :placeholder="isAdmin ? undefined : 'Leave blank to keep the current key'"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    @click="formKey = generateApiKey(props.mode)"
+                  >
                     Generate
                   </Button>
                 </div>
                 <p class="text-xs text-muted-foreground">
                   Regenerating the key will invalidate the previous value for integrations using it.
+                  <template v-if="!isAdmin">
+                    Copy the new key before saving. It will not be shown again.
+                  </template>
                 </p>
               </div>
             </CardContent>
@@ -454,9 +509,10 @@ onMounted(loadKeys);
                       <td class="px-4 py-3">
                         <div class="flex items-center gap-2">
                           <code class="text-xs bg-muted px-2 py-1 rounded font-mono">
-                            {{ maskApiKey(item.key) }}
+                            {{ item.key_preview ?? maskApiKey(item.key ?? "") }}
                           </code>
                           <Button
+                            v-if="item.key"
                             variant="ghost"
                             size="icon"
                             class="h-7 w-7"
